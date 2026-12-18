@@ -328,8 +328,26 @@ check("time: to_datetime after 1970", lambda: to_datetime_check("2024-03-01T12:0
 check("time: to_datetime before 1970", lambda: to_datetime_check("1969-07-20T20:17:40Z"))
 check("time: to_datetime at the epoch", lambda: to_datetime_check("1970-01-01T00:00:00Z"))
 
+# ---------------------------------------------------------------- server folders
+# Known issue (deephaven-core #4265, #4266): the server picks its default folders with dev.dirs 26, which on Windows
+# runs the first powershell.exe or pwsh.exe on PATH and reads the folders from its output. When pwsh.exe (PowerShell 7)
+# comes first, as on GitHub's Windows runners, it reads "PowerShell 7.x" and "null", so the folders end up relative to
+# the working directory. Warning-only until that's fixed. The storage checks below use the folders' absolute paths.
+_JSystem = jpy.get_type("java.lang.System")
+
+
+def project_dirs_absolute():
+    dirs = {name: _JSystem.getProperty(f"deephaven.{name}") for name in ("dataDir", "configDir", "cacheDir")}
+    relative = {name: value for name, value in dirs.items() if not value or not Path(value).is_absolute()}
+    assert not relative, f"not absolute (deephaven-core #4265/#4266): {relative}"
+    return ", ".join(f"{name}={value}" for name, value in dirs.items())
+
+
+check("server: data, config and cache folders are absolute", project_dirs_absolute, warn_only=True)
+
 # ---------------------------------------------------------------- storage service (IDE File Explorer)
-data_dir = Path(str(jpy.get_type("io.deephaven.configuration.DataDir").get().toString()))
+# The server's data folder, made absolute against the working directory the server shares with this script
+data_dir = Path(str(jpy.get_type("io.deephaven.configuration.DataDir").get().toString())).resolve()
 storage_root = data_dir / "storage"
 session = Session(host="127.0.0.1", port=PORT)
 stub = storage_pb2_grpc.StorageServiceStub(session.grpc_channel)
@@ -647,4 +665,19 @@ for status, name, detail in results:
 counts = {s: sum(r[0] == s for r in results) for s in ("PASS", "WARN", "FAIL")}
 print("=" * 100)
 print(f"{counts['PASS']} passed, {counts['WARN']} warnings, {counts['FAIL']} failed")
+
+# Known Windows issues these checks don't fail on yet. Revisit them; see the study notes for details.
+KNOWN_ISSUES = [
+    "Default data/config/cache folders are wrong (relative) when pwsh.exe comes before powershell.exe on PATH: "
+    "dev.dirs 26 spawns PowerShell to find them (deephaven-core #4265, #4266).",
+    "jpy: PyObject getIntValue()/getLongValue() use a 32-bit C long on Windows, so casting a Python object column "
+    "with ints beyond 2^31 fails with OverflowError.",
+    "deephaven.time.to_j_instant fails with OSError for a naive datetime before or just after 1970 "
+    "(datetime.timestamp() on Windows).",
+    "JS plugin manifest.json 'main' gets a backslash on Windows (JsPluginManifestEntry uses Path.toString()).",
+    "deephaven server --extra-classpath splits an unquoted path with spaces, by design; quote it inside the value.",
+]
+print("\nKnown issues, not yet fixed:")
+for issue in KNOWN_ISSUES:
+    print(f"NOTE  {issue}")
 sys.exit(1 if counts["FAIL"] else 0)

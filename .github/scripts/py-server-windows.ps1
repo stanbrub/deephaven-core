@@ -13,7 +13,8 @@ py/*/build/wheel, then runs, with the venv's Python:
 1. .github/py-server-windows/smoke_test.py: starts the embedded server and runs a query
 2. .github/py-server-windows/windows_checks.py: the Windows checks (paths, storage service, JS plugins, UDFs, time, CLI)
 Each runs even if the other fails. Their output goes to build/py-server-windows/ (smoke_test.log, windows_checks.log).
-Exits 1 if either fails.
+Exits 1 if either fails. On GitHub Actions, the checks' warnings and known-issue notes also become warning annotations
+and a summary on the run page.
 
 Needs uv and the three wheels: ./gradlew :py-embedded-server:assemble :py-server:assemble :py-client:assemble
 (built on Linux; the workflow downloads them into py/).
@@ -79,6 +80,20 @@ foreach ($check in @('smoke_test', 'windows_checks')) {
         $ErrorActionPreference = 'Stop'
         Pop-Location
     }
+}
+# Surface the checks' warnings, failures and known-issue notes on the run page
+$report = @(Get-Content (Join-Path $Build 'windows_checks.log') -ErrorAction SilentlyContinue |
+    Where-Object { $_ -match '^(WARN|FAIL|NOTE)  |^\d+ passed, ' })
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    foreach ($line in $report | Where-Object { $_ -match '^(WARN|NOTE)  ' }) {
+        Write-Host "::warning title=windows_checks::$($line -replace '\s{2,}', ' - ')"
+    }
+}
+if ($env:GITHUB_STEP_SUMMARY) {
+    $summary = @("### Python server on Windows (Python $PythonVersion)", '')
+    $summary += if ($failed.Count -gt 0) { "Failed: $($failed -join ', ')" } else { 'smoke_test and windows_checks passed.' }
+    $summary += @('', '```') + $report + '```'
+    Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary -Encoding utf8
 }
 if ($failed.Count -gt 0) {
     Write-Host "Failed: $($failed -join ', ')"
