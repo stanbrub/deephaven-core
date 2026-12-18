@@ -34,9 +34,12 @@ class UdfPlatformTypeCodesTestCase(BaseTestCase):
                 self.assertEqual(dtypes._code_np_dtype(code), np.dtype(np_type))
         self.assertEqual(dtypes._code_np_dtype("l").itemsize, 8)
         self.assertEqual(dtypes._code_np_dtype("i").itemsize, 4)
-        # Unsupported types keep numpy's own code
-        self.assertEqual(dtypes._np_dtype_code(np.dtype(np.uint32)), "I")
-        self.assertEqual(dtypes._np_dtype_code(np.dtype(np.float16)), "e")
+        # Unsupported types keep numpy's own code, which differs by platform (uint32 is 'L' on Windows, 'I' on Linux)
+        for np_type in (np.uint32, np.float16):
+            with self.subTest(np_type=np_type):
+                code = dtypes._np_dtype_code(np.dtype(np_type))
+                self.assertEqual(code, np.dtype(np_type).char)
+                self.assertNotIn(code, {"?", "b", "h", "H", "i", "l", "f", "d"})
 
     def test_encoded_signatures(self):
         def f_int(x: int) -> int:

@@ -4,6 +4,7 @@
 
 import os
 import pathlib
+import platform
 import sys
 import tempfile
 import types
@@ -51,6 +52,11 @@ EXPECTED_FILES = {
     "dh-default-25.vmoptions": _expected_options(25),
 }
 
+# The JVM shared library's file name, as jpyutil looks for it on this platform
+JVM_LIBRARY = {"Windows": "jvm.dll", "Darwin": "libjvm.dylib"}.get(
+    platform.system(), "libjvm.so"
+)
+
 # Environment variables jpyutil consults when looking for the JVM
 JPY_ENV_VARS = (
     "JPY_PY_CONFIG",
@@ -71,8 +77,8 @@ def _options_in(vmoptions: pathlib.Path) -> list[str]:
 
 class VmOptionsFileTest(unittest.TestCase):
     """The embedded server's choice of VM options file, against the files this wheel ships. The Java homes are stand-ins
-    holding a release file and an empty libjvm.so, since choosing the file reads nothing else. Each test hides any
-    jpyconfig module and jpy environment variables, so only what the test sets is visible to jpyutil."""
+    holding a release file and an empty JVM shared library, since choosing the file reads nothing else. Each test hides
+    any jpyconfig module and jpy environment variables, so only what the test sets is visible to jpyutil."""
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -94,14 +100,14 @@ class VmOptionsFileTest(unittest.TestCase):
     def _java_home(self, java_version: int | None) -> pathlib.Path:
         home = pathlib.Path(tempfile.mkdtemp(dir=self._dir.name))
         (home / "lib" / "server").mkdir(parents=True)
-        (home / "lib" / "server" / "libjvm.so").touch()
+        (home / "lib" / "server" / JVM_LIBRARY).touch()
         if java_version is not None:
             (home / "release").write_text(f'JAVA_VERSION="{java_version}.0.1"\n')
         return home
 
     @staticmethod
     def _jvm_dll(home: pathlib.Path) -> str:
-        return str(home / "lib" / "server" / "libjvm.so")
+        return str(home / "lib" / "server" / JVM_LIBRARY)
 
     def _assert_selects(self, jvm_dll: str | None, java_version: int | None):
         detected = start_jvm._java_major_version(jvm_dll)

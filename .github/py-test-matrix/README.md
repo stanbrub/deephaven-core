@@ -147,3 +147,22 @@ After a Java change, rebuild the wheel and reinstall it into the venv, as [After
 5. Runs the client tests against that server, then stops the server.
 
 The server tests use port 10000 too, so don't run both suites at once.
+
+## On Windows
+
+`.github/py-test-matrix/run-tests-venv.ps1` is the PowerShell counterpart of `run-tests-venv.sh`, for the server tests and the embedded-server tests (`py/embedded-server/tests`). It doesn't run the client tests yet. The `Python Server (Windows)` workflow runs both suites on Windows through `.github/scripts/py-test-windows.ps1`, which makes a fresh venv, as `py-test-matrix.sh` does on Linux.
+
+The wheels are built on Linux, because the wheel builds use Docker with Linux images. Build them on Linux or in WSL as [Run the tests](#run-the-tests) shows, adding `:py-client:assemble`, then copy them to the Windows machine. In PowerShell, from the repository root:
+
+```powershell
+uv venv --managed-python --python 3.14 .venv-win
+.venv-win\Scripts\activate
+uv pip install (Get-ChildItem py\*\build\wheel\*.whl).FullName
+uv pip install -r .github\py-test-matrix\requirements-test-server.txt
+.github\py-test-matrix\run-tests-venv.ps1 server
+.github\py-test-matrix\run-tests-venv.ps1 embedded-server
+```
+
+With test names, the script runs only those, for example `.github\py-test-matrix\run-tests-venv.ps1 server tests.test_time`. Without them, the server suite runs every test module except the Kafka and database tests, which need the Redpanda and Postgres containers, and the embedded-server suite runs all of its tests. The reports go to `py\<suite>\build\test-results\test-venv\<version>\`, as on Linux.
+
+The script differs from `run-tests-venv.sh` in two ways. It puts `;` between classpath entries. And because the JVM on Windows ignores `TZ`, it sets `JAVA_TOOL_OPTIONS=-Duser.timezone=Etc/UTC` for `tests/test_time.py`, with `TZ=UTC0` for Python's local time. The JVM prints `Picked up JAVA_TOOL_OPTIONS` at startup because of it.
