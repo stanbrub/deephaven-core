@@ -1,0 +1,35 @@
+name: "Python Server (Windows)"
+
+# Temporary stub on the fork's default branch. GitHub offers manual runs only for workflows on the default branch, but
+# a manual run executes the workflow file from the branch it's started on. Start it on the branch that has the real
+# workflow:
+#   gh workflow run py-server-windows.yml --ref windows-python-server -f java-version=21
+# The inputs match the real workflow's. Remove this file once the real workflow is on the default branch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      java-version:
+        description: 'Java version for the tests'
+        type: choice
+        options: [ '21', '17', '25', 'all' ]
+        default: '21'
+      python-version:
+        description: 'Python version, as uv accepts it (for example 3.10, 3.14 or 3.14t)'
+        required: false
+        default: '3.14'
+      tests:
+        description: 'py/server unittest names separated by spaces, for example "tests.test_time tests.test_udf_return". Default: all that run on Windows.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  stub:
+    name: "Stub"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Explain
+        run: echo "This is the registration stub on the default branch. Start the workflow on the branch with the real workflow instead."
