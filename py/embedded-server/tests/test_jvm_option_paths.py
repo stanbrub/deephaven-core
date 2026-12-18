@@ -77,9 +77,6 @@ class JvmOptionPathTest(unittest.TestCase):
                 self.assertEqual(len(caught), 1)
                 self.assertIn("non-ASCII", str(caught[0].message))
 
-    @unittest.skipIf(
-        sys.platform == "win32", "GetShortPathNameW is available on Windows"
-    )
     def test_windows_short_path_off_windows(self):
         self.assertIsNone(start_jvm._windows_short_path("/tmp"))
 
