@@ -8,10 +8,13 @@ The python-client suite of the Windows Acceptance workflow: runs pydeephaven's o
 against an embedded server started from the Deephaven wheels.
 
 .DESCRIPTION
-Makes a fresh uv venv for -PythonVersion with the deephaven-server, deephaven-core and pydeephaven wheels and the
-packages in .github/py-test-matrix/requirements-test-client.txt, with their dependencies at the versions -Dependencies
-selects, starts a server from that venv on 127.0.0.1:10000 with
-the settings the Docker-based testPyClient task uses, and runs py/client/tests under xmlrunner. The tests' output goes
+Makes two fresh uv venvs for -PythonVersion, with dependencies at the versions -Dependencies selects, as a customer
+would have them:
+- server: the deephaven-server and deephaven-core wheels, plus what the tests' server-side scripts import (numba)
+- client: only the pydeephaven wheel and the tests' own packages (.github/py-test-matrix/requirements-test-client.txt,
+  without numba), so the tests also show whether pydeephaven's install requirements are enough
+Then starts a server from the server venv on 127.0.0.1:10000 with the settings the Docker-based testPyClient task uses,
+and runs py/client/tests with the client venv's Python, under xmlrunner. The tests' output goes
 to build/windows-acceptance/python-client/ (python_client_tests.log, server.log, server-err.log) and their JUnit XML
 reports to build/windows-acceptance/python-client/test-results/. Exits 1 if the server can't start or any test fails.
 
@@ -59,11 +62,27 @@ if (Test-Path $Build) {
 New-Item -ItemType Directory -Force -Path $Work, $Results | Out-Null
 
 $constraints = if ($Dependencies -eq 'pinned') { Get-DeephavenPins $Root } else { '' }
+# The packages the tests' server-side scripts import. They belong to the server, not the client.
+$serverSidePackages = @('numba')
 $testPackages = @(Get-Content (Join-Path $Root '.github\py-test-matrix\requirements-test-client.txt') |
-    ForEach-Object { ($_ -split '#', 2)[0].Trim() } | Where-Object { $_ })
-$python = New-DeephavenVenv (Join-Path $Build 'venv') $PythonVersion $wheels -Constraints $constraints `
-    -ExtraPackages $testPackages
-& $python -VV
+    ForEach-Object { ($_ -split '#', 2)[0].Trim() } | Where-Object { $_ -and $serverSidePackages -notcontains $_ })
+$serverWheels = @($wheels | Where-Object { (Split-Path $_ -Leaf) -notlike 'pydeephaven-*' })
+$clientWheels = @($wheels | Where-Object { (Split-Path $_ -Leaf) -like 'pydeephaven-*' })
+
+Write-Host '=== server venv'
+$serverPython = New-DeephavenVenv (Join-Path $Build 'server-venv') $PythonVersion $serverWheels `
+    -Constraints $constraints -ExtraPackages $serverSidePackages
+Write-Host '=== client venv'
+$clientPython = New-DeephavenVenv (Join-Path $Build 'client-venv') $PythonVersion $clientWheels `
+    -Constraints $constraints -ExtraPackages $testPackages
+# The client venv must not be able to import the server's packages, or the tests could pass on them by accident
+$findServerModules = @'
+import importlib.util, sys
+sys.exit(any(importlib.util.find_spec(m) for m in ('deephaven', 'deephaven_server', 'jpy')))
+'@
+& $clientPython -c $findServerModules
+if ($LASTEXITCODE -ne 0) { throw 'The client venv has server packages (deephaven, deephaven_server or jpy).' }
+& $clientPython -VV
 # Output goes to a pipe rather than a console. Python before 3.15 then writes in the Windows code page; UTF-8 mode
 # makes it write UTF-8, as on a console.
 $env:PYTHONUTF8 = '1'
@@ -73,13 +92,15 @@ Copy-Item -Recurse (Join-Path $Root 'py\client\tests') $Work
 $failed = @()
 $server = $null
 try {
-    $server = Start-DeephavenServer $python $Port $JvmArgs $Work $Build
+    $server = Start-DeephavenServer $serverPython $Port $JvmArgs $Work $Build
     # Point the tests at this server, whatever DH_HOST and DH_PORT the calling shell has
     $env:DH_HOST = '127.0.0.1'
     $env:DH_PORT = "$Port"
     # The same test run as the nightly Python test matrix's client suite
     $testArgs = @('-m', 'xmlrunner', 'discover', 'tests', '-v', '-o', $Results)
-    if (-not (Invoke-Check 'python_client_tests' $python $testArgs $Work $Build)) { $failed += 'python_client_tests' }
+    if (-not (Invoke-Check 'python_client_tests' $clientPython $testArgs $Work $Build)) {
+        $failed += 'python_client_tests'
+    }
 }
 catch {
     Write-Host "The server didn't start: $_"
