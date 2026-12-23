@@ -18,6 +18,11 @@ on:
         description: 'Python version, as uv accepts it (for example 3.10, 3.14 or 3.14t)'
         required: false
         default: '3.14'
+      dependencies:
+        description: 'Python dependency versions: pinned (the server image''s) or newest'
+        type: choice
+        options: [ 'pinned', 'newest' ]
+        default: 'pinned'
 
 permissions:
   contents: read
