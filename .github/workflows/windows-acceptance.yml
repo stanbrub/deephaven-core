@@ -10,8 +10,12 @@ name: "Windows Acceptance"
 # - python-client (Windows, PowerShell): .github/scripts/windows-acceptance-python-client.ps1 starts a server from the
 #   wheels and runs pydeephaven's own tests, py/client/tests, against it.
 # - build-cpp (Windows): builds the C++ client and its tests as the C++ workflow's Windows job does.
-# - cpp-client (Windows, PowerShell): .github/scripts/windows-acceptance-cpp-client.ps1 starts a server from the wheels
-#   and runs the C++ client's own tests, dhclient_tests.exe, against it.
+# - cpp-client (Windows, PowerShell): .github/scripts/windows-acceptance-cpp-client.ps1 starts a server from the
+#   wheels and runs the C++ client's own tests, dhclient_tests.exe, against it.
+# - java-client (Windows, PowerShell): .github/scripts/windows-acceptance-java-client.ps1 starts a server from the
+#   wheels and runs the Java client's integration tests (java-client/integration-tests) against it with plain java, no
+#   Gradle. build-server bundles the tests and their jars, with a task .github/scripts/windows-acceptance.init.gradle
+#   adds to the build.
 # Suites for the other clients (Java, C#, C++) are meant to follow the same pattern: a job that needs build-server, the
 # client's existing tests run against a server started from the wheels, and a runner,
 # .github/scripts/windows-acceptance-<suite>.ps1, built on the shared helpers in
@@ -96,8 +100,11 @@ jobs:
           .github/scripts/gradle-properties.sh 21 >> gradle.properties
           cat gradle.properties
 
-      - name: Build the wheels
-        run: ./gradlew --scan :py-embedded-server:assemble :py-server:assemble :py-client:assemble
+      - name: Build the wheels and the Java client tests
+        run: |
+          ./gradlew --scan --init-script .github/scripts/windows-acceptance.init.gradle \
+            :py-embedded-server:assemble :py-server:assemble :py-client:assemble \
+            :java-client-integration-tests:windowsAcceptanceBundle
 
       - name: Upload the wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -107,6 +114,14 @@ jobs:
             py/embedded-server/build/wheel/*.whl
             py/server/build/wheel/*.whl
             py/client/build/wheel/*.whl
+          retention-days: 1
+
+      # The Java client's integration tests, with every jar they run with, for the java-client job
+      - name: Upload the Java client tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-acceptance-java-client-tests
+          path: java-client/integration-tests/build/windows-acceptance/
           retention-days: 1
 
   python-server:
@@ -391,6 +406,78 @@ jobs:
         if: failure()
         with:
           name: windows-acceptance-cpp-client-jvm-err
+          path: |
+            **/hs_err_pid*.log
+            **/*_pid*.log
+          if-no-files-found: ignore
+
+  java-client:
+    name: "Java client (Windows, Java ${{ matrix.java-version }})"
+    needs: build-server
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: ${{ fromJSON((github.event_name == 'schedule' || inputs.java-version == 'all') && '["17", "21", "25"]' || format('["{0}"]', inputs.java-version || '21')) }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+
+      - name: Download the wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-acceptance-server-wheels
+          path: py
+
+      - name: Download the Java client tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-acceptance-java-client-tests
+          path: ${{ runner.temp }}/java-client-tests
+
+      - name: Setup JDK
+        # The tests and the server both run on this Java version: the client's is the one that varies for users
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: ${{ matrix.java-version }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Run the client tests
+        run: |
+          $suite = '.github/scripts/windows-acceptance-java-client.ps1'
+          $bundle = Join-Path $env:RUNNER_TEMP 'java-client-tests'
+          & $suite -PythonVersion $env:PYTHON_VERSION -TestBundle $bundle -Dependencies $env:PYTHON_DEPENDENCIES
+          exit $LASTEXITCODE
+
+      - name: Upload the test results and logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-acceptance-java-client-java${{ matrix.java-version }}-results
+          path: |
+            build/windows-acceptance/java-client/*.log
+            build/windows-acceptance/java-client/*.txt
+            build/windows-acceptance/java-client/test-results/**
+
+      - name: Upload JVM error logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows-acceptance-java-client-java${{ matrix.java-version }}-jvm-err
           path: |
             **/hs_err_pid*.log
             **/*_pid*.log

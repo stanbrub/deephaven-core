@@ -97,19 +97,7 @@ finally {
 
 # Summarize the JUnit report for the log and the run summary
 $summary = Join-Path $Build 'cpp_client_tests_summary.txt'
-$lines = @()
-if (Test-Path $junit) {
-    [xml] $report = Get-Content $junit -Raw
-    foreach ($suite in $report.SelectNodes('//testsuite')) {
-        $lines += "Ran $($suite.tests) test cases: $($suite.failures) failures, $($suite.errors) errors"
-    }
-    foreach ($case in $report.SelectNodes('//testcase[failure or error]')) {
-        $lines += "FAIL: $($case.classname) $($case.name)"
-    }
-}
-else {
-    $lines += 'No JUnit report: the tests did not run.'
-}
+$lines = @(Get-JUnitSummary $Results)
 Set-Content -Path $summary -Value $lines -Encoding utf8
 $lines | Out-Host
 

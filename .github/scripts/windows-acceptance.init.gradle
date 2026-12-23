@@ -1,0 +1,41 @@
+//
+// Copyright (c) 2016-2026 Deephaven Data Labs and Patent Pending
+//
+
+// A Gradle init script for the Windows Acceptance workflow, which applies it to the Linux build:
+//   ./gradlew --init-script .github/scripts/windows-acceptance.init.gradle \
+//       :java-client-integration-tests:windowsAcceptanceBundle
+// The workflow runs the Java client's integration tests on Windows without Gradle, as a user's Java program would run:
+// java -cp "lib/*" org.junit.platform.console.ConsoleLauncher ... against a server started from the wheels. The task
+// this adds gathers what that needs into java-client/integration-tests/build/windows-acceptance/lib: the compiled
+// tests, every jar they run with, and the JUnit console launcher. See windows-acceptance-java-client.ps1.
+
+gradle.beforeProject { Project project ->
+    if (project.path != ':java-client-integration-tests') {
+        return
+    }
+    project.pluginManager.withPlugin('java') {
+        def runtime = project.configurations.create('windowsAcceptanceRuntime') {
+            extendsFrom project.configurations.testRuntimeClasspath
+            canBeConsumed = false
+            canBeResolved = true
+        }
+        // No version: the JUnit BOM on the test classpath, which this configuration extends, picks it
+        project.dependencies.add(runtime.name, 'org.junit.platform:junit-platform-console')
+
+        def testJar = project.tasks.register('windowsAcceptanceTestJar', Jar) {
+            archiveClassifier.set('tests')
+            from project.sourceSets.test.output
+        }
+        project.tasks.register('windowsAcceptanceBundle', Sync) {
+            group = 'build'
+            description = 'Gathers the tests, their runtime jars and the JUnit console launcher for Windows Acceptance'
+            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+            into project.layout.buildDirectory.dir('windows-acceptance')
+            into('lib') {
+                from testJar
+                from runtime
+            }
+        }
+    }
+}

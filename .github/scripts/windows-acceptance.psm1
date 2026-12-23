@@ -157,6 +157,34 @@ function Stop-DeephavenServer($Process) {
 
 <#
 .SYNOPSIS
+Summarizes JUnit XML reports: one "Ran <n> tests: ..." line per report file, then a "FAIL: <class> <test>" line per
+failed test. Returns the lines, or a line saying there was no report.
+#>
+function Get-JUnitSummary([string] $ResultsDir) {
+    $files = @(Get-ChildItem -Path $ResultsDir -Filter '*.xml' -File -ErrorAction SilentlyContinue)
+    if ($files.Count -eq 0) {
+        return @('No JUnit report: the tests did not run.')
+    }
+    $lines = @()
+    foreach ($file in $files) {
+        [xml] $report = Get-Content $file.FullName -Raw
+        $tests = 0; $failures = 0; $errors = 0; $skipped = 0
+        foreach ($suite in $report.SelectNodes('//testsuite')) {
+            $tests += [int] $suite.tests
+            $failures += [int] $suite.failures
+            $errors += [int] $suite.errors
+            if ($suite.HasAttribute('skipped')) { $skipped += [int] $suite.skipped }
+        }
+        $lines += "Ran $tests tests ($($file.Name)): $failures failures, $errors errors, $skipped skipped"
+        foreach ($case in $report.SelectNodes('//testcase[failure or error]')) {
+            $lines += "FAIL: $($case.classname) $($case.name)"
+        }
+    }
+    return $lines
+}
+
+<#
+.SYNOPSIS
 On GitHub Actions, turns a check log's WARN and NOTE lines into warning annotations and writes a summary of the run.
 .PARAMETER ReportLog
 The log to summarize. By default, a log with lines starting "PASS  ", "WARN  ", "FAIL  " or "NOTE  " and a
@@ -187,4 +215,4 @@ function Publish-CheckReport([string] $Title, [string[]] $Checks, [string[]] $Fa
 }
 
 Export-ModuleMember -Function Get-DeephavenWheels, Get-DeephavenPins, New-DeephavenVenv, Invoke-Check,
-    Start-DeephavenServer, Stop-DeephavenServer, Publish-CheckReport
+    Start-DeephavenServer, Stop-DeephavenServer, Get-JUnitSummary, Publish-CheckReport
