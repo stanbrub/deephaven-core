@@ -3,8 +3,8 @@
 #
 
 # Shared helpers for the Windows Acceptance workflow's suites (.github/scripts/windows-acceptance-<suite>.ps1): install
-# the Deephaven wheels built on Linux into a fresh venv, run check scripts with their output logged, and report the
-# results on the GitHub Actions run page.
+# the Deephaven wheels built on Linux into a fresh venv, run check scripts with their output logged, start a server in
+# the background for the client suites, and report the results on the GitHub Actions run page.
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -41,9 +41,10 @@ function New-DeephavenVenv([string] $Path, [string] $PythonVersion, [string[]] $
 
 <#
 .SYNOPSIS
-Runs a Python check script from WorkDir and saves its output to <LogDir>/<Name>.log. Returns whether it passed.
+Runs Python with PythonArgs (a check script, or "-m module ...") from WorkDir and saves its output to
+<LogDir>/<Name>.log. Returns whether it passed.
 #>
-function Invoke-Check([string] $Name, [string] $Python, [string] $Script, [string] $WorkDir, [string] $LogDir) {
+function Invoke-Check([string] $Name, [string] $Python, [string[]] $PythonArgs, [string] $WorkDir, [string] $LogDir) {
     Write-Host "=== $Name"
     # Run from a work folder outside the source tree, so the installed packages are imported, and files the checks
     # leave behind don't land in the repository.
@@ -53,7 +54,7 @@ function Invoke-Check([string] $Name, [string] $Python, [string] $Script, [strin
     $ErrorActionPreference = 'Continue'
     try {
         # Out-Host, so the output isn't part of the function's return value
-        & $Python $Script 2>&1 | Tee-Object -FilePath (Join-Path $LogDir "$Name.log") | Out-Host
+        & $Python @PythonArgs 2>&1 | Tee-Object -FilePath (Join-Path $LogDir "$Name.log") | Out-Host
         return ($LASTEXITCODE -eq 0)
     }
     finally {
@@ -63,14 +64,65 @@ function Invoke-Check([string] $Name, [string] $Python, [string] $Script, [strin
 
 <#
 .SYNOPSIS
+Starts the embedded Deephaven server from a venv's Python in the background, for the client suites, and waits until it's
+ready. Returns the server's process.
+.DESCRIPTION
+Runs .github/scripts/windows-acceptance-server.py on 127.0.0.1:<Port> with JvmArgs. Its output goes to
+<LogDir>/server.log and <LogDir>/server-err.log (the server logs to stderr). Fails, with the end of the server's log,
+if the server exits or isn't ready within TimeoutSeconds.
+#>
+function Start-DeephavenServer([string] $Python, [int] $Port, [string[]] $JvmArgs, [string] $WorkDir, [string] $LogDir,
+    [int] $TimeoutSeconds = 180) {
+    $launcher = Join-Path $PSScriptRoot 'windows-acceptance-server.py'
+    $out = Join-Path $LogDir 'server.log'
+    $err = Join-Path $LogDir 'server-err.log'
+    Write-Host "=== server: starting on 127.0.0.1:$Port"
+    $arguments = @("`"$launcher`"", $Port) + $JvmArgs
+    $process = Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $WorkDir `
+        -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Select-String -Path $out -Pattern 'Deephaven server ready' -Quiet -ErrorAction SilentlyContinue) {
+            Write-Host "=== server: ready (process $($process.Id))"
+            return $process
+        }
+        if ($process.HasExited) {
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    Get-Content $err -Tail 40 -ErrorAction SilentlyContinue | Out-Host
+    if (-not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw "The server wasn't ready within $TimeoutSeconds seconds. See $err."
+    }
+    throw "The server exited with code $($process.ExitCode) before it was ready. See $err."
+}
+
+<#
+.SYNOPSIS
+Stops a server that Start-DeephavenServer started, and waits for it to exit, so its port is free afterwards.
+#>
+function Stop-DeephavenServer($Process) {
+    if ($Process -and -not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+        $Process.WaitForExit(30000) | Out-Null
+    }
+    Write-Host '=== server: stopped'
+}
+
+<#
+.SYNOPSIS
 On GitHub Actions, turns a check log's WARN and NOTE lines into warning annotations and writes a summary of the run.
 .PARAMETER ReportLog
-A log with lines starting "PASS  ", "WARN  ", "FAIL  " or "NOTE  " and a "<n> passed, ..." total, like
-windows_checks.py writes. Its WARN, FAIL and NOTE lines and the total go into the summary.
+The log to summarize. By default, a log with lines starting "PASS  ", "WARN  ", "FAIL  " or "NOTE  " and a
+"<n> passed, ..." total, like windows_checks.py writes. Its WARN, FAIL and NOTE lines and the total go into the summary.
+.PARAMETER ReportPattern
+The lines of ReportLog that go into the summary, for a log in another format.
 #>
-function Publish-CheckReport([string] $Title, [string[]] $Checks, [string[]] $Failed, [string] $ReportLog) {
-    $report = @(Get-Content $ReportLog -ErrorAction SilentlyContinue |
-        Where-Object { $_ -match '^(WARN|FAIL|NOTE)  |^\d+ passed, ' })
+function Publish-CheckReport([string] $Title, [string[]] $Checks, [string[]] $Failed, [string] $ReportLog,
+    [string] $ReportPattern = '^(WARN|FAIL|NOTE)  |^\d+ passed, ') {
+    $report = @(Get-Content $ReportLog -ErrorAction SilentlyContinue | Where-Object { $_ -cmatch $ReportPattern })
     if ($env:GITHUB_ACTIONS -eq 'true') {
         $annotationTitle = [System.IO.Path]::GetFileNameWithoutExtension($ReportLog)
         foreach ($line in $report | Where-Object { $_ -match '^(WARN|NOTE)  ' }) {
@@ -90,4 +142,5 @@ function Publish-CheckReport([string] $Title, [string[]] $Checks, [string[]] $Fa
     }
 }
 
-Export-ModuleMember -Function Get-DeephavenWheels, New-DeephavenVenv, Invoke-Check, Publish-CheckReport
+Export-ModuleMember -Function Get-DeephavenWheels, New-DeephavenVenv, Invoke-Check, Start-DeephavenServer,
+    Stop-DeephavenServer, Publish-CheckReport
