@@ -16,6 +16,8 @@ name: "Windows Acceptance"
 #   wheels and runs the Java client's integration tests (java-client/integration-tests) against it with plain java, no
 #   Gradle. build-server bundles the tests and their jars, with a task .github/scripts/windows-acceptance.init.gradle
 #   adds to the build.
+# - csharp-client (Windows, PowerShell): .github/scripts/windows-acceptance-csharp-client.ps1 builds the C# client and
+#   its tests (csharp/client/Dh_NetClientTests) with dotnet, starts a server from the wheels and runs them against it.
 # Suites for the other clients (Java, C#, C++) are meant to follow the same pattern: a job that needs build-server, the
 # client's existing tests run against a server started from the wheels, and a runner,
 # .github/scripts/windows-acceptance-<suite>.ps1, built on the shared helpers in
@@ -478,6 +480,72 @@ jobs:
         if: failure()
         with:
           name: windows-acceptance-java-client-java${{ matrix.java-version }}-jvm-err
+          path: |
+            **/hs_err_pid*.log
+            **/*_pid*.log
+          if-no-files-found: ignore
+
+  csharp-client:
+    name: "C# client (Windows)"
+    needs: build-server
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-acceptance-server-wheels
+          path: py
+
+      - name: Setup .NET
+        # The test project targets net8.0 and net10.0, and runs on both, as in the testCsharpClient Docker image
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Setup JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Build and run the client tests
+        run: |
+          $suite = '.github/scripts/windows-acceptance-csharp-client.ps1'
+          & $suite -PythonVersion $env:PYTHON_VERSION -Dependencies $env:PYTHON_DEPENDENCIES
+          exit $LASTEXITCODE
+
+      - name: Upload the test results and logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-acceptance-csharp-client-results
+          path: |
+            build/windows-acceptance/csharp-client/*.log
+            build/windows-acceptance/csharp-client/*.txt
+            build/windows-acceptance/csharp-client/test-results/**
+
+      - name: Upload JVM error logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows-acceptance-csharp-client-jvm-err
           path: |
             **/hs_err_pid*.log
             **/*_pid*.log

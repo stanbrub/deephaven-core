@@ -185,6 +185,32 @@ function Get-JUnitSummary([string] $ResultsDir) {
 
 <#
 .SYNOPSIS
+Summarizes the TRX reports dotnet test writes: one "Ran <n> tests: ..." line per report file (one per target framework),
+then a "FAIL: <test>" line per failed test. Returns the lines, or a line saying there was no report.
+#>
+function Get-TrxSummary([string] $ResultsDir) {
+    $files = @(Get-ChildItem -Path $ResultsDir -Filter '*.trx' -File -ErrorAction SilentlyContinue)
+    if ($files.Count -eq 0) {
+        return @('No TRX report: the tests did not run.')
+    }
+    $lines = @()
+    foreach ($file in $files) {
+        # PowerShell's XML properties ignore the TRX namespace
+        [xml] $trx = Get-Content $file.FullName -Raw
+        $c = $trx.TestRun.ResultSummary.Counters
+        $lines += "Ran $($c.total) tests ($($file.Name)): $($c.passed) passed, $($c.failed) failed, " +
+            "$($c.notExecuted) not run"
+        foreach ($result in @($trx.TestRun.Results.UnitTestResult)) {
+            if ($result -and $result.outcome -eq 'Failed') {
+                $lines += "FAIL: $($result.testName)"
+            }
+        }
+    }
+    return $lines
+}
+
+<#
+.SYNOPSIS
 On GitHub Actions, turns a check log's WARN and NOTE lines into warning annotations and writes a summary of the run.
 .PARAMETER ReportLog
 The log to summarize. By default, a log with lines starting "PASS  ", "WARN  ", "FAIL  " or "NOTE  " and a
@@ -215,4 +241,4 @@ function Publish-CheckReport([string] $Title, [string[]] $Checks, [string[]] $Fa
 }
 
 Export-ModuleMember -Function Get-DeephavenWheels, Get-DeephavenPins, New-DeephavenVenv, Invoke-Check,
-    Start-DeephavenServer, Stop-DeephavenServer, Get-JUnitSummary, Publish-CheckReport
+    Start-DeephavenServer, Stop-DeephavenServer, Get-JUnitSummary, Get-TrxSummary, Publish-CheckReport
