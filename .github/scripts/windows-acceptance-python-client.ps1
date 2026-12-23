@@ -9,7 +9,8 @@ against an embedded server started from the Deephaven wheels.
 
 .DESCRIPTION
 Makes a fresh uv venv for -PythonVersion with the deephaven-server, deephaven-core and pydeephaven wheels and the
-packages in .github/py-test-matrix/requirements-test-client.txt, starts a server from that venv on 127.0.0.1:10000 with
+packages in .github/py-test-matrix/requirements-test-client.txt, with their dependencies at the versions -Dependencies
+selects, starts a server from that venv on 127.0.0.1:10000 with
 the settings the Docker-based testPyClient task uses, and runs py/client/tests under xmlrunner. The tests' output goes
 to build/windows-acceptance/python-client/ (python_client_tests.log, server.log, server-err.log) and their JUnit XML
 reports to build/windows-acceptance/python-client/test-results/. Exits 1 if the server can't start or any test fails.
@@ -22,7 +23,12 @@ Needs uv and the three wheels: ./gradlew :py-embedded-server:assemble :py-server
 param(
     # Any version uv accepts, for example 3.10, 3.14 or 3.14t (free-threaded)
     [Parameter(Mandatory = $true)]
-    [string] $PythonVersion
+    [string] $PythonVersion,
+
+    # pinned: the versions the server Docker image installs, which Check CI's Python tests use. newest: the newest
+    # releases, as the nightly Python test matrix uses.
+    [ValidateSet('pinned', 'newest')]
+    [string] $Dependencies = 'pinned'
 )
 
 Set-StrictMode -Version 3.0
@@ -52,15 +58,11 @@ if (Test-Path $Build) {
 }
 New-Item -ItemType Directory -Force -Path $Work, $Results | Out-Null
 
-$venv = Join-Path $Build 'venv'
-$python = New-DeephavenVenv $venv $PythonVersion $wheels
-# One at a time, so a package with no wheel for this Python doesn't block the rest. Tests that need it skip or fail.
-foreach ($line in Get-Content (Join-Path $Root '.github\py-test-matrix\requirements-test-client.txt')) {
-    $req = ($line -split '#', 2)[0].Trim()
-    if (-not $req) { continue }
-    & uv pip install --quiet --python $venv $req | Out-Host
-    if ($LASTEXITCODE -ne 0) { Write-Host "Skipping ${req}: not installable on $PythonVersion" }
-}
+$constraints = if ($Dependencies -eq 'pinned') { Get-DeephavenPins $Root } else { '' }
+$testPackages = @(Get-Content (Join-Path $Root '.github\py-test-matrix\requirements-test-client.txt') |
+    ForEach-Object { ($_ -split '#', 2)[0].Trim() } | Where-Object { $_ })
+$python = New-DeephavenVenv (Join-Path $Build 'venv') $PythonVersion $wheels -Constraints $constraints `
+    -ExtraPackages $testPackages
 & $python -VV
 # Output goes to a pipe rather than a console. Python before 3.15 then writes in the Windows code page; UTF-8 mode
 # makes it write UTF-8, as on a console.
@@ -88,7 +90,7 @@ finally {
 }
 
 $report = Join-Path $Build 'python_client_tests.log'
-$title = "Python client on Windows (Python $PythonVersion)"
+$title = "Python client on Windows (Python $PythonVersion, $Dependencies dependencies)"
 $unittestSummary = '^(Ran \d+ tests|OK|FAILED|FAIL:|ERROR:)'
 Publish-CheckReport $title @('server', 'python_client_tests') $failed $report -ReportPattern $unittestSummary
 if ($failed.Count -gt 0) {
